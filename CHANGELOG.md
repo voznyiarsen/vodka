@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### MVFG frame generation (this fork)
+- Add **MVFG** as a fourth frame generator (`frame_generator = mvfg`, also `LARP_FRAME_GENERATOR=mvfg`): the layer's own motion-vector frame generator ported from larpcity/larp#98 by Omnicrash, generating up to three frames to each of the title's (4x) on any GPU. Individual cleanup rules can be compared off with `LARP_MVFG_OFF=` (`noshade`, `nogap`, `noedge`, `nofringe`, `nocore`, `noboth`; `mvflip` flips the vectors).
+
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
 
 **Upgrading from v0.7.2, v0.7.3, or v0.7.4?** Keep your existing shader cache. v0.7.5 preserves **100% of existing CPU VSH5 shader translations and cached PSO blobs** with **zero full shader rebuild**.
