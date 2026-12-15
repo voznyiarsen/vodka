@@ -226,28 +226,34 @@ fn most_for(generator: Generator, offered: u32, said: u32) -> u32 {
 }
 
 /// The generator [`ask_generator`] named; unless it named one, DLSS where it
-/// can generate, else FSR where it can.
+/// can generate, else FSR where it can, else MVFG where it can.
 fn chosen() -> Generator {
     match ASKED_GENERATOR.load(Relaxed) {
         1 => Generator::Dlss,
         2 => Generator::Fsr,
         4 => Generator::Mvfg,
         _ if !can(Generator::Dlss) && can(Generator::Fsr) => Generator::Fsr,
+        _ if !can(Generator::Dlss) && can(Generator::Mvfg) => Generator::Mvfg,
         _ => Generator::Dlss,
     }
 }
 
 /// The generator that generates when frames are asked for, and the most
-/// frames it can generate to one of the title's (DLSS 1 to 3, FSR 1); or
-/// why there is no frame generation in this run (no upscaler of the
-/// layer's, no camera hook, no Streamline, no AMD runtime, given up after
-/// failures, ...).
+/// frames it can generate to one of the title's (DLSS 1 to 3, FSR 1,
+/// MVFG 1 to 3); or why there is no frame generation in this run (no
+/// upscaler of the layer's, no camera hook, no Streamline, no AMD runtime,
+/// given up after failures, ...).
 pub fn offered() -> Result<(Generator, u32), String> {
     let generator = chosen();
     offered_by(generator).map(|most| (generator, most)).map_err(|why| {
         if ASKED_GENERATOR.load(Relaxed) == 0 {
-            let fsr = offered_by(Generator::Fsr).err().unwrap_or_default();
-            format!("DLSS: {why}; FSR: {fsr}")
+            let mut said = format!("DLSS: {why}");
+            for other in [Generator::Fsr, Generator::Mvfg] {
+                if let Err(why) = offered_by(other) {
+                    said.push_str(&format!("; {}: {why}", other.name()));
+                }
+            }
+            said
         } else {
             format!("{}: {why}", generator.name())
         }
@@ -262,9 +268,10 @@ pub fn ask(count: u32) -> u32 {
     wanted().1
 }
 
-/// Asks for a generator (1 DLSS, 2 FSR, 3 XeSS; `None`: the default, DLSS
-/// where it can generate, else FSR), from any thread at any time; taken at the
-/// title's next present (XeSS is picked up at startup by [`crate::xefg`]).
+/// Asks for a generator (1 DLSS, 2 FSR, 3 XeSS, 4 MVFG; `None`: the
+/// default, DLSS where it can generate, else FSR, else MVFG), from any
+/// thread at any time; taken at the title's next present (XeSS is picked
+/// up at startup by [`crate::xefg`]).
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
         match which {
@@ -332,7 +339,10 @@ pub fn status() -> String {
         return dlss_status(asked, most, active.then(|| SL_PRESENTS.load(Relaxed)));
     }
     let mut said = if active {
-        format!("FSR generates {count} to each frame ({}x), by {}.", count + 1, fsr_version())
+        match generator {
+            Generator::Mvfg => format!("MVFG generates {count} to each frame ({}x).", count + 1),
+            _ => format!("FSR generates {count} to each frame ({}x), by {}.", count + 1, fsr_version()),
+        }
     } else {
         format!("{}: taken at the title's next present.", generator.name())
     };
@@ -2775,5 +2785,30 @@ mod tests {
         in_flight.pop();
         assert_eq!(copy_slot(&pool, |&key| key == last), Some(CopySlot::Reuse(last)));
         assert_eq!(copy_slot(&pool, |&key| key == 0), Some(CopySlot::Replace(last)));
+    }
+
+    #[test]
+    fn mvfg_most_is_what_prepare_offered() {
+        use super::{Generator, most_for};
+        // MVFG's ceiling is the prepare-time offer (its `MOST`, 3), whatever
+        // DLSS last said; FSR's likewise ignores DLSS's word.
+        assert_eq!(most_for(Generator::Mvfg, 3, 0), 3);
+        assert_eq!(most_for(Generator::Mvfg, 2, 3), 2);
+        assert_eq!(most_for(Generator::Fsr, 1, 3), 1);
+        assert_eq!(most_for(Generator::Dlss, 1, 3), 3);
+    }
+
+    #[test]
+    fn asked_generator_selects_mvfg() {
+        use super::{ASKED_GENERATOR, Generator, ask_generator, chosen};
+        use std::sync::atomic::Ordering::Relaxed;
+        let saved = ASKED_GENERATOR.load(Relaxed);
+        for (asked, expected) in [(Some(1), Generator::Dlss), (Some(2), Generator::Fsr), (Some(4), Generator::Mvfg)] {
+            ask_generator(asked);
+            assert_eq!(chosen(), expected);
+        }
+        ask_generator(None);
+        assert_eq!(ASKED_GENERATOR.load(Relaxed), 0);
+        ASKED_GENERATOR.store(saved, Relaxed);
     }
 }
